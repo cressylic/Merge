@@ -31,10 +31,10 @@ jobs:
           esac
 
   merge-only:
-    name: "Merge v6.12.120 (${{ matrix.target }})"
+    name: "Update to v6.12.120 (${{ matrix.target }})"
     needs: resolve-matrix
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -50,12 +50,11 @@ jobs:
           remove_swap: true
           testing: false
 
-      - name: Clone & Merge v6.12.120
+      - name: Clone & Apply v6.12.120 Delta
         run: |
           set -euo pipefail
           git config --global user.name "cressylic-bot"
           git config --global user.email "cressylic-bot@users.noreply.github.com"
-          git config --global http.postBuffer 524288000
 
           BRANCH="6.12-susfs24"
           OUT_BRANCH="merge/6.12.120-susfs24"
@@ -66,20 +65,42 @@ jobs:
 
           rm -rf kernel/common
           mkdir -p kernel
-          git clone --branch "$BRANCH" --depth=500 --no-tags \
+          git clone --branch "$BRANCH" --depth=1 --no-tags \
             https://github.com/Arkael-Dev/arkael-kernel-a12-5.10.git kernel/common
           cd kernel/common
 
+          BASE_SUBLEVEL=$(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')
+          BASE_TAG="v6.12.${BASE_SUBLEVEL}"
+          echo "Base kernel detected: ${BASE_TAG}"
+
           git remote add linux-stable https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
-          git fetch --no-tags --depth=5 linux-stable tag v6.12.120
-          git merge --no-edit v6.12.120 || {
-            git fetch --no-tags --deepen=2000 origin
-            git merge --no-edit v6.12.120
-          }
+          git fetch --no-tags --depth=1 linux-stable "refs/tags/${BASE_TAG}:refs/tags/${BASE_TAG}"
+          git fetch --no-tags --depth=1 linux-stable "refs/tags/v6.12.120:refs/tags/v6.12.120"
+
+          git diff --binary "${BASE_TAG}" "v6.12.120" > /tmp/upstream-120.patch
+
+          if git apply --check /tmp/upstream-120.patch 2>/dev/null; then
+            git apply /tmp/upstream-120.patch
+          else
+            git apply -C1 --reject --whitespace=nowarn /tmp/upstream-120.patch || true
+            REJ_FILES=$(find . -name '*.rej')
+            if [[ -n "$REJ_FILES" ]]; then
+              echo "=== KONFLIK PATCH (.rej) ==="
+              echo "$REJ_FILES"
+              for f in $REJ_FILES; do
+                echo "--- $f ---"
+                cat "$f"
+              done
+              exit 1
+            fi
+          fi
 
           SUBLEVEL=$(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')
-          echo "Merged SUBLEVEL=${SUBLEVEL}"
+          echo "Updated SUBLEVEL=${SUBLEVEL}"
           test "$SUBLEVEL" = "120"
+
+          git add -A
+          git commit -m "Linux 6.12.120"
           echo "out_branch=${OUT_BRANCH}" >> "$GITHUB_ENV"
 
       - name: Push merged kernel/common to repository
@@ -88,6 +109,5 @@ jobs:
         run: |
           set -euo pipefail
           cd kernel/common
-          git repack -a -d --depth=10 --window=10
           git remote add origin-repo "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-          git push -f --no-thin origin-repo "HEAD:refs/heads/${{ env.out_branch }}"
+          git push -f origin-repo "HEAD:refs/heads/${{ env.out_branch }}"
