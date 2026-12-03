@@ -1,0 +1,87 @@
+name: Merge Linux v6.12.120 (Merge Only)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Target Branch"
+        type: choice
+        options:
+          - "6.12-susfs"
+          - "6.12"
+          - "Both (6.12 + 6.12-susfs)"
+        default: "6.12-susfs"
+
+jobs:
+  resolve-matrix:
+    name: Resolve targets
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.set.outputs.targets }}
+    steps:
+      - id: set
+        run: |
+          case "${{ inputs.targets || '6.12-susfs' }}" in
+            "6.12") echo 'targets=["6.12"]' >> "$GITHUB_OUTPUT" ;;
+            "6.12-susfs") echo 'targets=["6.12-susfs"]' >> "$GITHUB_OUTPUT" ;;
+            *) echo 'targets=["6.12","6.12-susfs"]' >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  merge-only:
+    name: "Merge v6.12.120 (${{ matrix.target }})"
+    needs: resolve-matrix
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.resolve-matrix.outputs.targets) }}
+    steps:
+      - name: Free Disk Space
+        uses: endersonmenezes/free-disk-space@v3
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          remove_tool_cache: true
+          remove_swap: true
+          testing: false
+
+      - name: Clone & Merge v6.12.120
+        run: |
+          set -euo pipefail
+          git config --global user.name "cressylic-bot"
+          git config --global user.email "cressylic-bot@users.noreply.github.com"
+
+          BRANCH="6.12-susfs24"
+          OUT_BRANCH="merge/6.12.120-susfs24"
+          if [[ "${{ matrix.target }}" == "6.12" ]]; then
+            BRANCH="6.12"
+            OUT_BRANCH="merge/6.12.120"
+          fi
+
+          mkdir -p kernel
+          git clone --branch "$BRANCH" --depth=50 \
+            https://github.com/Arkael-Dev/arkael-kernel-a12-5.10.git kernel/common
+          cd kernel/common
+          git fetch --unshallow origin 2>/dev/null || true
+
+          git remote add linux-stable https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+          git fetch --tags --depth=1 linux-stable v6.12.120
+          git merge --no-edit v6.12.120
+
+          SUBLEVEL=$(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')
+          echo "Merged SUBLEVEL=${SUBLEVEL}"
+          test "$SUBLEVEL" = "120"
+          echo "out_branch=${OUT_BRANCH}" >> "$GITHUB_ENV"
+
+      - name: Push merged kernel/common to repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd kernel/common
+          git remote add origin-repo "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git push -f origin-repo "HEAD:refs/heads/${{ env.out_branch }}"
