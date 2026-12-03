@@ -66,13 +66,16 @@ jobs:
 
           rm -rf kernel/common
           mkdir -p kernel
-          git clone --branch "$BRANCH" --depth=200 --filter=blob:none --no-tags \
+          git clone --branch "$BRANCH" --depth=500 --no-tags \
             https://github.com/Arkael-Dev/arkael-kernel-a12-5.10.git kernel/common
           cd kernel/common
 
           git remote add linux-stable https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
-          git fetch --no-tags --depth=200 --filter=blob:none linux-stable tag v6.12.120
-          git merge --no-edit v6.12.120
+          git fetch --no-tags --depth=5 linux-stable tag v6.12.120
+          git merge --no-edit v6.12.120 || {
+            git fetch --no-tags --deepen=2000 origin
+            git merge --no-edit v6.12.120
+          }
 
           SUBLEVEL=$(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')
           echo "Merged SUBLEVEL=${SUBLEVEL}"
