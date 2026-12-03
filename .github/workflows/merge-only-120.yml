@@ -268,7 +268,9 @@ jobs:
           test "$SUBLEVEL" = "120"
 
           git add -A
-          git commit -m "Linux 6.12.120"
+          TREE_SHA=$(git write-tree)
+          COMMIT_SHA=$(echo "Linux 6.12.120" | git commit-tree "$TREE_SHA")
+          git reset --hard "$COMMIT_SHA"
           echo "out_branch=${OUT_BRANCH}" >> "$GITHUB_ENV"
 
       - name: Upload merge report artifact
@@ -285,5 +287,8 @@ jobs:
         run: |
           set -euo pipefail
           cd kernel/common
+          git config --global http.postBuffer 524288000
+          git config --global pack.windowMemory "256m"
+          git config --global pack.packSizeLimit "256m"
           git remote add origin-repo "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
           git push -f origin-repo "HEAD:refs/heads/${{ env.out_branch }}"
