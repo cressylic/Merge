@@ -34,6 +34,7 @@ jobs:
     name: "Merge v6.12.120 (${{ matrix.target }})"
     needs: resolve-matrix
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -54,6 +55,7 @@ jobs:
           set -euo pipefail
           git config --global user.name "cressylic-bot"
           git config --global user.email "cressylic-bot@users.noreply.github.com"
+          git config --global http.postBuffer 524288000
 
           BRANCH="6.12-susfs24"
           OUT_BRANCH="merge/6.12.120-susfs24"
@@ -62,14 +64,14 @@ jobs:
             OUT_BRANCH="merge/6.12.120"
           fi
 
+          rm -rf kernel/common
           mkdir -p kernel
-          git clone --branch "$BRANCH" --depth=50 \
+          git clone --branch "$BRANCH" --depth=200 --filter=blob:none --no-tags \
             https://github.com/Arkael-Dev/arkael-kernel-a12-5.10.git kernel/common
           cd kernel/common
-          git fetch --unshallow origin 2>/dev/null || true
 
           git remote add linux-stable https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
-          git fetch --tags --depth=1 linux-stable v6.12.120
+          git fetch --no-tags --depth=200 --filter=blob:none linux-stable tag v6.12.120
           git merge --no-edit v6.12.120
 
           SUBLEVEL=$(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')
@@ -83,5 +85,6 @@ jobs:
         run: |
           set -euo pipefail
           cd kernel/common
+          git repack -a -d --depth=10 --window=10
           git remote add origin-repo "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-          git push -f origin-repo "HEAD:refs/heads/${{ env.out_branch }}"
+          git push -f --no-thin origin-repo "HEAD:refs/heads/${{ env.out_branch }}"
