@@ -14,6 +14,13 @@ on:
           - "6.12"
           - "Both (6.12 + 6.12-susfs)"
         default: "6.12-susfs"
+      conflict_mode:
+        description: "Penanganan Konflik"
+        type: choice
+        options:
+          - "stop-on-conflict"
+          - "auto-keep-ours"
+        default: "stop-on-conflict"
 
 jobs:
   resolve-matrix:
@@ -50,7 +57,9 @@ jobs:
           remove_swap: true
           testing: false
 
-      - name: Clone & Apply v6.12.120 Delta
+      - name: Clone & 3-Way Merge v6.12.120
+        env:
+          CONFLICT_MODE: ${{ inputs.conflict_mode || 'stop-on-conflict' }}
         run: |
           set -euo pipefail
           git config --global user.name "cressylic-bot"
@@ -70,30 +79,151 @@ jobs:
           cd kernel/common
 
           BASE_SUBLEVEL=$(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')
-          BASE_TAG="v6.12.${BASE_SUBLEVEL}"
+          export BASE_TAG="v6.12.${BASE_SUBLEVEL}"
           echo "Base kernel detected: ${BASE_TAG}"
 
           git remote add linux-stable https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
           git fetch --no-tags --depth=1 linux-stable "refs/tags/${BASE_TAG}:refs/tags/${BASE_TAG}"
           git fetch --no-tags --depth=1 linux-stable "refs/tags/v6.12.120:refs/tags/v6.12.120"
 
-          git diff --binary "${BASE_TAG}" "v6.12.120" > /tmp/upstream-120.patch
+          python3 - << 'PY'
+          import os, re, subprocess, sys, tempfile
 
-          if git apply --check /tmp/upstream-120.patch 2>/dev/null; then
-            git apply /tmp/upstream-120.patch
-          else
-            git apply -C1 --reject --whitespace=nowarn /tmp/upstream-120.patch || true
-            REJ_FILES=$(find . -name '*.rej')
-            if [[ -n "$REJ_FILES" ]]; then
-              echo "=== KONFLIK PATCH (.rej) ==="
-              echo "$REJ_FILES"
-              for f in $REJ_FILES; do
-                echo "--- $f ---"
-                cat "$f"
-              done
-              exit 1
-            fi
-          fi
+          base_tag = os.environ["BASE_TAG"]
+          conflict_mode = os.environ.get("CONFLICT_MODE", "stop-on-conflict")
+          runner_temp = os.environ.get("RUNNER_TEMP", "/tmp")
+          report_path = os.path.join(runner_temp, "merge-conflicts.txt")
+
+          raw = subprocess.check_output(
+              ["git", "diff", "--raw", "-z", "--no-renames", base_tag, "v6.12.120"]
+          )
+          parts = raw.split(b"\x00")
+          entries = []
+          i = 0
+          while i + 1 < len(parts):
+              meta = parts[i].decode("utf-8", "replace")
+              if not meta.startswith(":"):
+                  i += 1
+                  continue
+              path = parts[i + 1].decode("utf-8", "surrogateescape")
+              fields = meta[1:].split()
+              old_mode, new_mode, old_sha, new_sha, status = fields[:5]
+              entries.append((old_mode, new_mode, old_sha, new_sha, status, path))
+              i += 2
+
+          print(f"Total changed files in {base_tag} -> v6.12.120: {len(entries)}")
+          conflicts = []
+          auto_resolved = []
+
+          def cat_blob(sha):
+              return subprocess.check_output(["git", "cat-file", "blob", sha])
+
+          merge_flag = ["--ours"] if conflict_mode == "auto-keep-ours" else []
+
+          with tempfile.TemporaryDirectory() as tmpdir:
+              base_tmp = os.path.join(tmpdir, "base")
+              theirs_tmp = os.path.join(tmpdir, "theirs")
+
+              for old_mode, new_mode, old_sha, new_sha, status, path in entries:
+                  if status == "D":
+                      if os.path.lexists(path):
+                          cur_sha = subprocess.check_output(
+                              ["git", "hash-object", path]
+                          ).decode().strip()
+                          if cur_sha == old_sha:
+                              os.remove(path)
+                          elif conflict_mode == "auto-keep-ours":
+                              auto_resolved.append((path, "kept local modified file (deleted upstream)"))
+                          else:
+                              conflicts.append((path, "deleted upstream, modified locally"))
+                  elif status == "A":
+                      theirs_data = cat_blob(new_sha)
+                      if not os.path.lexists(path):
+                          os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                          with open(path, "wb") as f:
+                              f.write(theirs_data)
+                          if new_mode == "100755":
+                              os.chmod(path, 0o755)
+                      else:
+                          with open(path, "rb") as f:
+                              ours_data = f.read()
+                          if ours_data == theirs_data:
+                              continue
+                          open(base_tmp, "wb").close()
+                          with open(theirs_tmp, "wb") as f:
+                              f.write(theirs_data)
+                          res = subprocess.run(
+                              ["git", "merge-file", *merge_flag, "-L", "6.12-susfs24", "-L", base_tag, "-L", "v6.12.120",
+                               path, base_tmp, theirs_tmp]
+                          )
+                          if res.returncode != 0:
+                              conflicts.append((path, "both added with differences"))
+                          elif conflict_mode == "auto-keep-ours":
+                              auto_resolved.append((path, "auto-kept ours on overlapping added file"))
+                  elif status in ("M", "T"):
+                      theirs_data = cat_blob(new_sha)
+                      if not os.path.lexists(path):
+                          if conflict_mode == "auto-keep-ours":
+                              auto_resolved.append((path, "kept local deletion"))
+                          else:
+                              conflicts.append((path, "modified upstream, deleted locally"))
+                          continue
+                      with open(path, "rb") as f:
+                          ours_data = f.read()
+                      if ours_data == theirs_data:
+                          continue
+                      with open(base_tmp, "wb") as f:
+                          f.write(cat_blob(old_sha))
+                      with open(theirs_tmp, "wb") as f:
+                          f.write(theirs_data)
+
+                      if path == "Makefile":
+                          subprocess.run(
+                              ["git", "merge-file", "--ours", path, base_tmp, theirs_tmp],
+                              check=False
+                          )
+                          with open("Makefile", "r", encoding="utf-8", errors="replace") as mf:
+                              mk = mf.read()
+                          mk = re.sub(r"^SUBLEVEL\s*=\s*\d+", "SUBLEVEL = 120", mk, count=1, flags=re.M)
+                          with open("Makefile", "w", encoding="utf-8") as mf:
+                              mf.write(mk)
+                          continue
+
+                      res = subprocess.run(
+                          ["git", "merge-file", *merge_flag, "-L", "6.12-susfs24", "-L", base_tag, "-L", "v6.12.120",
+                           path, base_tmp, theirs_tmp]
+                      )
+                      if res.returncode != 0:
+                          conflicts.append((path, "3-way merge conflict"))
+                      elif conflict_mode == "auto-keep-ours":
+                          auto_resolved.append((path, "auto-kept ours on conflicting hunk"))
+
+          if conflicts:
+              print(f"=== DAFTAR FILE KONFLIK ({len(conflicts)} file) ===")
+              with open(report_path, "w", encoding="utf-8") as rep:
+                  rep.write(f"Total conflicted files: {len(conflicts)}\n\n")
+                  for idx, (p, reason) in enumerate(conflicts, 1):
+                      print(f"{idx}. {p} ({reason})")
+                      rep.write(f"=== {idx}. {p} [{reason}] ===\n")
+                      if os.path.isfile(p):
+                          with open(p, "r", errors="replace") as f:
+                              lines = f.readlines()
+                          for lno, line in enumerate(lines):
+                              if line.startswith("<<<<<<<"):
+                                  snippet = "".join(lines[max(0, lno - 2):min(len(lines), lno + 25)])
+                                  rep.write(snippet + "\n---\n")
+              sys.exit(1)
+
+          if auto_resolved:
+              print(f"=== AUTO-RESOLVED DENGAN --ours ({len(auto_resolved)} file) ===")
+              with open(report_path, "w", encoding="utf-8") as rep:
+                  rep.write(f"Auto-resolved files (kept 6.12-susfs24 hunk): {len(auto_resolved)}\n\n")
+                  for idx, (p, reason) in enumerate(auto_resolved, 1):
+                      print(f"{idx}. {p}")
+                      rep.write(f"{idx}. {p} ({reason})\n")
+
+          print("All files merged cleanly!")
+          PY
 
           SUBLEVEL=$(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')
           echo "Updated SUBLEVEL=${SUBLEVEL}"
@@ -102,6 +232,14 @@ jobs:
           git add -A
           git commit -m "Linux 6.12.120"
           echo "out_branch=${OUT_BRANCH}" >> "$GITHUB_ENV"
+
+      - name: Upload conflict report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Merge-120-Conflicts-${{ matrix.target }}
+          path: ${{ runner.temp }}/merge-conflicts.txt
+          if-no-files-found: ignore
 
       - name: Push merged kernel/common to repository
         env:
