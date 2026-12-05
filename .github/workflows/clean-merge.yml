@@ -86,7 +86,9 @@ jobs:
             cp -a /tmp/saved-github .github
           fi
 
-          echo "==> Committing clean merge..."
+          echo "==> Creating standalone clean commit..."
+          rm -f .git/MERGE_HEAD .git/MERGE_MSG .git/MERGE_MODE .git/AUTO_MERGE .git/SQUASH_MSG .git/shallow
+          git checkout --orphan clean-release
           git add -A
           GIT_EDITOR=true git commit -q -m "Merge tag '${UPSTREAM_TAG}' into android16-6.12-2025-09 (clean AOSP GKI)"
 
