@@ -55,36 +55,16 @@ jobs:
           git remote add stable https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
           git fetch --no-tags --depth=1 stable "refs/tags/${UPSTREAM_TAG}:refs/tags/${UPSTREAM_TAG}"
 
-          echo "==> Merging ${UPSTREAM_TAG} (preserving AOSP GKI KMI)..."
-          git merge --no-commit --no-ff --allow-unrelated-histories "${UPSTREAM_TAG}" || true
+          echo "==> Merging ${UPSTREAM_TAG} (quiet mode)..."
+          git merge -q --no-commit --no-ff --allow-unrelated-histories "${UPSTREAM_TAG}" || true
 
-          python3 - << 'PY'
-          import subprocess
+          echo "==> Resolving conflicts in batch..."
+          git diff --name-only --diff-filter=U > /tmp/unmerged.txt
+          echo "Total conflicted files: $(wc -l < /tmp/unmerged.txt)"
+          xargs -r -a /tmp/unmerged.txt git checkout --ours --
+          xargs -r -a /tmp/unmerged.txt git add --
 
-          unmerged = subprocess.check_output(
-              ["git", "diff", "--name-only", "--diff-filter=U"], text=True
-          ).splitlines()
-
-          resolved = 0
-          removed = 0
-          for path in unmerged:
-              if not path:
-                  continue
-              stages = subprocess.check_output(
-                  ["git", "ls-files", "-u", "--", path], text=True
-              ).splitlines()
-              has_ours = any(line.split()[2] == "2" for line in stages if len(line.split()) >= 3)
-              if has_ours:
-                  subprocess.run(["git", "checkout", "--ours", "--", path], check=True)
-                  subprocess.run(["git", "add", "--", path], check=True)
-                  resolved += 1
-              else:
-                  subprocess.run(["git", "rm", "-f", "--", path], check=True)
-                  removed += 1
-
-          print(f"Resolved {resolved} conflicted file(s) with AOSP GKI base, removed {removed} obsolete file(s).")
-          PY
-
+          echo "==> Syncing io_uring and updating SUBLEVEL..."
           git checkout "${UPSTREAM_TAG}" -- \
             io_uring/ \
             include/linux/io_uring.h \
@@ -106,8 +86,9 @@ jobs:
             cp -a /tmp/saved-github .github
           fi
 
+          echo "==> Committing clean merge..."
           git add -A
-          GIT_EDITOR=true git commit -m "Merge tag '${UPSTREAM_TAG}' into android16-6.12-2025-09 (clean AOSP GKI)"
+          GIT_EDITOR=true git commit -q -m "Merge tag '${UPSTREAM_TAG}' into android16-6.12-2025-09 (clean AOSP GKI)"
 
       - name: Force push clean branch to cressylic/Merge
         env:
@@ -116,11 +97,6 @@ jobs:
         run: |
           set -euo pipefail
           cd /tmp/clean-merge
-
-          if [ "${{ github.repository }}" != "cressylic/Merge" ] && [ -z "${{ secrets.GH_PAT }}" ]; then
-            echo "ERROR: Jalankan workflow ini di repo cressylic/Merge atau tambahkan secret GH_PAT."
-            exit 1
-          fi
 
           git remote add origin "https://x-access-token:${PUSH_TOKEN}@github.com/cressylic/Merge.git"
           git push -f origin "HEAD:refs/heads/${TARGET_BRANCH}"
