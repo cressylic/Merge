@@ -51,18 +51,53 @@ jobs:
           fi
           git checkout base
 
-          echo "==> Fetching ${UPSTREAM_TAG} from kernel.org..."
-          git remote add stable https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
-          git fetch --no-tags --depth=1 stable "refs/tags/${UPSTREAM_TAG}:refs/tags/${UPSTREAM_TAG}"
+          echo "==> Fetching ${UPSTREAM_TAG} from official stable mirror..."
+          fetched=0
+          for url in \
+            "https://github.com/gregkh/linux.git" \
+            "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git"; do
+            for attempt in 1 2 3; do
+              git remote remove stable 2>/dev/null || true
+              git remote add stable "$url"
+              if git fetch --no-tags --depth=1 stable "refs/tags/${UPSTREAM_TAG}:refs/tags/${UPSTREAM_TAG}"; then
+                fetched=1
+                break 2
+              fi
+              echo "Retry ${attempt} failed for ${url}, waiting 5s..."
+              sleep 5
+            done
+          done
+
+          if [ "$fetched" -ne 1 ]; then
+            echo "ERROR: Gagal fetch ${UPSTREAM_TAG} dari semua mirror."
+            exit 1
+          fi
 
           echo "==> Merging ${UPSTREAM_TAG} (quiet mode)..."
           git merge -q --no-commit --no-ff --allow-unrelated-histories "${UPSTREAM_TAG}" || true
 
           echo "==> Resolving conflicts in batch..."
-          git diff --name-only --diff-filter=U > /tmp/unmerged.txt
-          echo "Total conflicted files: $(wc -l < /tmp/unmerged.txt)"
-          xargs -r -a /tmp/unmerged.txt git checkout --ours --
-          xargs -r -a /tmp/unmerged.txt git add --
+          python3 - << 'PY'
+          import subprocess
+
+          lines = subprocess.check_output(["git", "ls-files", "-u"], text=True).splitlines()
+          stages_by_path = {}
+          for line in lines:
+              meta, path = line.split("\t", 1)
+              stage = meta.split()[2]
+              stages_by_path.setdefault(path, set()).add(stage)
+
+          ours_paths = [p for p, s in stages_by_path.items() if "2" in s]
+          rm_paths = [p for p, s in stages_by_path.items() if "2" not in s]
+
+          print(f"Conflicted files: {len(stages_by_path)} (keep ours: {len(ours_paths)}, remove: {len(rm_paths)})")
+
+          if ours_paths:
+              subprocess.run(["xargs", "-r", "-d", "\n", "git", "checkout", "--ours", "--"], input="\n".join(ours_paths), text=True, check=True)
+              subprocess.run(["xargs", "-r", "-d", "\n", "git", "add", "--"], input="\n".join(ours_paths), text=True, check=True)
+          if rm_paths:
+              subprocess.run(["xargs", "-r", "-d", "\n", "git", "rm", "-f", "--"], input="\n".join(rm_paths), text=True, check=True)
+          PY
 
           echo "==> Syncing io_uring and updating SUBLEVEL..."
           git checkout "${UPSTREAM_TAG}" -- \
