@@ -1,4 +1,4 @@
-Name: Clean Merge GKI
+name: Clean Merge AOSP GKI 6.12.121
 
 on:
   workflow_dispatch:
@@ -130,7 +130,7 @@ jobs:
       - name: Force push clean branch to cressylic/Merge
         env:
           TARGET_BRANCH: ${{ github.event.inputs.target_branch }}
-          PUSH_TOKEN: ${{ secrets.GH_PAT != '' && secrets.GH_PAT || github.token }}
+          PUSH_TOKEN: ${{ secrets.GH_PAT || github.token }}
         run: |
           set -euo pipefail
           cd /tmp/clean-merge
