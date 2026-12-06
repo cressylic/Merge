@@ -1,4 +1,4 @@
-Name: Clean Merge AOSP GKI
+Name: Clean Merge GKI
 
 on:
   workflow_dispatch:
