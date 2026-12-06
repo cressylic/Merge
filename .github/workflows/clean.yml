@@ -1,4 +1,4 @@
-name: Clean Merge AOSP GKI 6.12.121
+name: 6.12.121
 
 on:
   workflow_dispatch:
