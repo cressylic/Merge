@@ -60,7 +60,8 @@ jobs:
             for attempt in 1 2 3; do
               git remote remove stable 2>/dev/null || true
               git remote add stable "$url"
-              if git fetch --no-tags --depth=1 stable "refs/tags/${UPSTREAM_TAG}:refs/tags/${UPSTREAM_TAG}"; then
+              if git fetch --no-tags --depth=1 stable "refs/tags/${UPSTREAM_TAG}:refs/tags/${UPSTREAM_TAG}" \
+                 || git fetch --tags --depth=1 stable "tag/${UPSTREAM_TAG}" 2>/dev/null; then
                 fetched=1
                 break 2
               fi
@@ -123,7 +124,7 @@ jobs:
       - name: Force push clean branch to cressylic/Merge
         env:
           TARGET_BRANCH: ${{ github.event.inputs.target_branch }}
-          PUSH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          PUSH_TOKEN: ${{ secrets.GH_PAT != '' && secrets.GH_PAT || github.token }}
         run: |
           set -euo pipefail
           cd /tmp/clean-merge
