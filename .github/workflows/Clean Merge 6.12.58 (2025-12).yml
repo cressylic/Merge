@@ -1,3 +1,21 @@
+name: Clean Merge 6.12.58 (2025-12)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  clean-merge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install repo tool
+        run: |
+          mkdir -p ~/.bin
+          curl -LSs https://storage.googleapis.com/git-repo-downloads/repo -o ~/.bin/repo
+          chmod +x ~/.bin/repo
+          echo "$HOME/.bin" >> $GITHUB_PATH
+
       - name: Clean merge 6.12.58 (2025-12, KMI 6)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -24,7 +42,6 @@
             echo 'KMI_GENERATION=6' >> build.config.constants
           fi
 
-          # Reset jadi 1 commit bersih (fix shallow push rejected)
           rm -rf .git
           git init -b main
           git add -A
