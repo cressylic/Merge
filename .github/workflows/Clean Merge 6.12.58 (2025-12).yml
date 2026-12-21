@@ -1,0 +1,46 @@
+name: Clean Merge 6.12.58 (2025-12)
+on:
+  workflow_dispatch:
+
+jobs:
+  clean-merge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install repo tool
+        run: |
+          mkdir -p ~/.bin
+          curl -LSs https://storage.googleapis.com/git-repo-downloads/repo -o ~/.bin/repo
+          chmod +x ~/.bin/repo
+          echo "$HOME/.bin" >> $GITHUB_PATH
+
+      - name: Clean merge 6.12.58 (2025-12, KMI 6)
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          git config --global user.name "cressylic-bot"
+          git config --global user.email "cressylic-bot@users.noreply.github.com"
+
+          mkdir -p aosp && cd aosp
+          repo init -u https://android.googlesource.com/kernel/manifest -b common-android16-6.12-2025-12 --depth=1
+          repo sync -c --current-branch --no-clone-bundle --no-tags -j4 common
+
+          cd common
+          CUR_SUB="$(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')"
+          if [[ "$CUR_SUB" != "58" ]]; then
+            git fetch --unshallow origin android16-6.12-2025-12 2>/dev/null || true
+            MATCH="$(git log --grep='^Linux 6\.12\.58$' -n 1 --format='%H' || true)"
+            [[ -n "$MATCH" ]] && git checkout -B clean-58 "$MATCH"
+          fi
+
+          if grep -q '^KMI_GENERATION=' build.config.constants; then
+            sed -i 's/^KMI_GENERATION=.*/KMI_GENERATION=6/' build.config.constants
+          else
+            echo 'KMI_GENERATION=6' >> build.config.constants
+          fi
+
+          git add build.config.constants
+          git diff --cached --quiet || git commit -m "cressylic: set KMI_GENERATION=6 for 6.12.58 (2025-12)"
+
+          git remote add cressylic "https://x-access-token:${GH_PAT}@github.com/cressylic/Merge.git"
+          git push --force cressylic HEAD:refs/heads/merge/6.12.58-clean
