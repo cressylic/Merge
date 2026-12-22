@@ -1,13 +1,13 @@
-name: Clean Merge 6.12.122 (2025-12, KMI 6)
+name: Clean Merge 6.12.122 (Force KMI 6)
 on:
   workflow_dispatch:
     inputs:
-      manifest_branch:
-        description: "AOSP kernel manifest branch"
+      kernel_branch:
+        description: "Branch AOSP common yang memuat 6.12.122"
         required: false
-        default: "common-android16-6.12-2025-12"
+        default: "android16-6.12"
       kmi_generation:
-        description: "KMI_GENERATION value in build.config.constants"
+        description: "Paksa KMI_GENERATION di build.config.constants"
         required: false
         default: "6"
 
@@ -18,17 +18,10 @@ jobs:
   clean-merge:
     runs-on: ubuntu-latest
     steps:
-      - name: Install repo tool
-        run: |
-          mkdir -p ~/.bin
-          curl -LSs https://storage.googleapis.com/git-repo-downloads/repo -o ~/.bin/repo
-          chmod +x ~/.bin/repo
-          echo "$HOME/.bin" >> "$GITHUB_PATH"
-
-      - name: Clean merge 6.12.122 (KMI 6)
+      - name: Clean merge 6.12.122 (Force KMI 6)
         env:
           GH_TOKEN: ${{ github.token }}
-          MANIFEST_BRANCH: ${{ inputs.manifest_branch }}
+          KERNEL_BRANCH: ${{ inputs.kernel_branch }}
           KMI_GEN: ${{ inputs.kmi_generation }}
         run: |
           set -euo pipefail
@@ -38,35 +31,24 @@ jobs:
           readonly TARGET_SUB="122"
           readonly TARGET_BRANCH="merge/6.12.${TARGET_SUB}-clean"
 
-          mkdir -p aosp && cd aosp
-          repo init -u https://android.googlesource.com/kernel/manifest \
-            -b "$MANIFEST_BRANCH" --depth=1
-          repo sync -c --current-branch --no-clone-bundle --no-tags -j4 common
-
+          git clone --depth=1 --single-branch -b "$KERNEL_BRANCH" \
+            https://android.googlesource.com/kernel/common.git common
           cd common
 
-          check_sublevel() {
-            awk '/^SUBLEVEL = / {print $3; exit}' Makefile
-          }
+          CUR_SUB="$(awk '/^SUBLEVEL = / {print $3; exit}' Makefile)"
+          echo "Detected SUBLEVEL=${CUR_SUB} from ${KERNEL_BRANCH}"
 
-          CUR_SUB="$(check_sublevel)"
           if [[ "$CUR_SUB" != "$TARGET_SUB" ]]; then
-            echo "Current SUBLEVEL=${CUR_SUB}, fetching history to locate Linux 6.12.${TARGET_SUB}..."
-            git fetch --unshallow origin 2>/dev/null || git fetch --all --tags --prune
-
-            MATCH="$(git log --grep="^Linux 6\.12\.${TARGET_SUB}$" -n 1 --format='%H' || true)"
-            if [[ -z "$MATCH" ]]; then
-              MATCH="$(git tag -l "v6.12.${TARGET_SUB}" "android16-6.12*${TARGET_SUB}*" | head -n 1 || true)"
-            fi
-            [[ -n "$MATCH" ]] || {
-              echo "::error::Commit or tag for Linux 6.12.${TARGET_SUB} not found in ${MANIFEST_BRANCH}"
+            echo "::warning::Branch ${KERNEL_BRANCH} berada di SUBLEVEL=${CUR_SUB} (bukan ${TARGET_SUB})."
+            echo "Coba fetch shallow khusus tag/commit v6.12.${TARGET_SUB}..."
+            git fetch --depth=1 origin "refs/tags/v6.12.${TARGET_SUB}:refs/tags/v6.12.${TARGET_SUB}" || {
+              echo "::error::SUBLEVEL bukan ${TARGET_SUB} dan tag v6.12.${TARGET_SUB} tidak ditemukan di ${KERNEL_BRANCH}"
               exit 1
             }
-
-            git checkout -B "clean-${TARGET_SUB}" "$MATCH"
-            CUR_SUB="$(check_sublevel)"
+            git checkout -B "clean-${TARGET_SUB}" "refs/tags/v6.12.${TARGET_SUB}"
+            CUR_SUB="$(awk '/^SUBLEVEL = / {print $3; exit}' Makefile)"
             [[ "$CUR_SUB" == "$TARGET_SUB" ]] || {
-              echo "::error::SUBLEVEL after checkout is ${CUR_SUB}, expected ${TARGET_SUB}"
+              echo "::error::SUBLEVEL setelah checkout = ${CUR_SUB}, seharusnya ${TARGET_SUB}"
               exit 1
             }
           fi
@@ -84,7 +66,7 @@ jobs:
           rm -rf .git
           git init -b main
           git add -A
-          git commit -m "cressylic: clean GKI 6.12.${TARGET_SUB} (manifest ${MANIFEST_BRANCH}, KMI ${KMI_GEN})"
+          git commit -m "cressylic: clean GKI 6.12.${TARGET_SUB} (from ${KERNEL_BRANCH}, force KMI ${KMI_GEN})"
 
           git remote add cressylic "https://x-access-token:${GH_TOKEN}@github.com/cressylic/Merge.git"
           git push --force cressylic "HEAD:refs/heads/${TARGET_BRANCH}"
